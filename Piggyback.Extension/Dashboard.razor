@@ -1,0 +1,220 @@
+@implements IDisposable
+@inject IJSRuntime JS
+
+<h1>Piggyback</h1>
+
+@if (error is not null)
+{
+    <p class="error">@error</p>
+}
+
+<h2>Tabs to monitor</h2>
+@foreach (var tab in tabs)
+{
+    <label class="tab" @key="tab.Id">
+        <input type="checkbox" checked="@tab.Selected" @onchange="e => Select(tab, e.Value is true)" />
+        @tab.Title <small>@tab.Url</small>
+    </label>
+}
+
+<h2>Captured (@total)</h2>
+<p>
+    <button @onclick="Export">Export JSON</button>
+    <button @onclick="Clear">Clear all</button>
+    <label><input type="checkbox" @bind="maskSecrets" /> Mask secrets in export</label>
+    <input placeholder="Filter by URL" @bind="filter" @bind:event="oninput" />
+</p>
+
+<table>
+    <tr><th>#</th><th>Tab</th><th>Type</th><th>Method</th><th>Status</th><th>ms</th><th>URL</th></tr>
+    @foreach (var row in Visible)
+    {
+        <tr @key="row.Id" class="@(row.Complete ? "" : "incomplete")">
+            <td><button @onclick="() => Open(row.Id)">@row.Id</button></td>
+            <td>@row.TabId</td>
+            <td>@row.Type</td>
+            <td>@row.Method</td>
+            <td>@(row.Status?.ToString() ?? row.Error)</td>
+            <td>@row.DurationMs?.ToString("0")</td>
+            <td class="url">@row.Url</td>
+        </tr>
+    }
+</table>
+
+@if (current is not null)
+{
+    <section>
+        <h2>Request @current.Id <button @onclick="() => current = null">Close</button></h2>
+        <p class="url">@current.Method @current.Url</p>
+        <p>Status @current.Status, complete: @current.Complete @current.Error</p>
+        @if (current is not null)
+        {
+            <h3>Check another user id</h3>
+            <p><input class="wide" @bind="template" aria-label="URL with {id}" /></p>
+            @if (current.RequestBody is not null)
+            {
+                <p><textarea class="wide" rows="6" @bind="bodyTemplate" aria-label="Body with {id}"></textarea></p>
+            }
+            @if (current.Method != "GET")
+            {
+                <p><label><input type="checkbox" @bind="confirmWrite" /> Send @current.Method again. This may change data.</label></p>
+            }
+            <p>
+                <input placeholder="User id" @bind="userId" @bind:event="oninput" />
+                <input placeholder="Field to find" @bind="fieldName" @bind:event="oninput" />
+                <button @onclick="Replay">Send request</button>
+            </p>
+            @if (replay is not null)
+            {
+                <p class="url">Status @replay.Status @replay.Url <span class="error">@replay.Error</span></p>
+                @if (replay.Body is not null)
+                {
+                    var matches = Exporter.FindFields(replay.Body, fieldName);
+                    <h4>Fields matching "@fieldName" (@matches.Count)</h4>
+                    <pre>@string.Join("\n", matches)</pre>
+                    <h4>Full response</h4>
+                    <pre>@Exporter.PrettyText(replay.Body)</pre>
+                }
+            }
+        }
+        <h3>Network and DNS</h3>
+        <pre>Server IP: @(current.ServerIp ?? "(none)")
+From cache: @current.FromCache
+Browser proxy: @(current.Proxy ?? "none")
+Lookup addresses: @(current.Dns is null ? "(not recorded)" : string.Join(", ", current.Dns.Addresses))
+Canonical name: @current.Dns?.CanonicalName
+Resolved by Firefox secure DNS: @current.Dns?.IsTrr
+Lookup error: @current.Dns?.Error</pre>
+        <h3>Request headers</h3>
+        <pre>@Lines(current.RequestHeaders)</pre>
+        <h3>Request body</h3>
+        <pre>@Exporter.Pretty(current.RequestBody)</pre>
+        <h3>Response headers</h3>
+        <pre>@Lines(current.ResponseHeaders)</pre>
+        <h3>Response body @(current.ResponseBody?.Truncated == true ? "(truncated)" : "")</h3>
+        <pre>@Exporter.Pretty(current.ResponseBody)</pre>
+    </section>
+}
+
+@code {
+    private List<BrowserTab> tabs = [];
+    private List<Summary> rows = [];
+    private int total;
+    private LogEntry? current;
+    private string filter = "";
+    private bool maskSecrets;
+    private string template = "";
+    private string userId = "";
+    private string bodyTemplate = "";
+    private bool confirmWrite;
+    private string fieldName = "remark";
+    private ReplayResult? replay;
+    private string? error;
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(2));
+
+    private IEnumerable<Summary> Visible =>
+        rows.Where(r => r.Url.Contains(filter, StringComparison.OrdinalIgnoreCase)).Take(500);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Refresh();
+        _ = Poll();
+    }
+
+    private async Task Poll()
+    {
+        while (await timer.WaitForNextTickAsync())
+        {
+            await Refresh();
+            StateHasChanged();
+        }
+    }
+
+    private async Task Refresh()
+    {
+        try
+        {
+            tabs = await JS.InvokeAsync<List<BrowserTab>>("piggy.tabs");
+            rows = await JS.InvokeAsync<List<Summary>>("piggy.list");
+            total = rows.Count;
+            error = null;
+        }
+        catch (JSException e) { error = e.Message; }
+    }
+
+    private async Task Select(BrowserTab tab, bool selected)
+    {
+        await JS.InvokeVoidAsync("piggy.select", tab.Id, selected);
+        tab.Selected = selected;
+    }
+
+    private async Task Open(long id)
+    {
+        current = await JS.InvokeAsync<LogEntry?>("piggy.get", id);
+        replay = null;
+        userId = "";
+        confirmWrite = false;
+        bodyTemplate = EditableBody(current?.RequestBody);
+        bodyTemplate = Regex.Replace(bodyTemplate, "(\"(?:id|userid|user_id)\"\\s*:\\s*\"?)[^\",}\\]\\s]+", "${1}{id}", RegexOptions.IgnoreCase);
+        bodyTemplate = Regex.Replace(bodyTemplate, "(?<=(?:^|&)(?:id|userid|user_id)=)[^&]*", "{id}", RegexOptions.IgnoreCase);
+        // Mark an "id" or "userid" query value automatically; path ids are marked by hand.
+        template = Regex.Replace(current?.Url ?? "", "(?<=[?&](?:id|userid|user_id)=)[^&#]*", "{id}", RegexOptions.IgnoreCase);
+    }
+
+    private async Task Replay()
+    {
+        replay = null;
+        if (current is null) return;
+        if (!(template + bodyTemplate).Contains("{id}") || string.IsNullOrWhiteSpace(userId))
+        {
+            replay = new ReplayResult(null, null, null, "Put {id} in the URL or body where the user id belongs, and enter a user id.");
+            return;
+        }
+        if (current.Method != "GET" && !confirmWrite)
+        {
+            replay = new ReplayResult(null, null, null, $"Tick the box to confirm sending {current.Method} again.");
+            return;
+        }
+        var id = userId.Trim();
+        var url = template.Replace("{id}", Uri.EscapeDataString(id));
+        // Escape the id to suit the body type.
+        var isJson = bodyTemplate.TrimStart().StartsWith('{') || bodyTemplate.TrimStart().StartsWith('[');
+        var safeId = isJson ? System.Text.Json.JsonEncodedText.Encode(id).ToString() : Uri.EscapeDataString(id);
+        var body = current.RequestBody is null ? null : bodyTemplate.Replace("{id}", safeId);
+        try { replay = await JS.InvokeAsync<ReplayResult>("piggy.replay", current.Id, url, body); }
+        catch (JSException e) { replay = new ReplayResult(null, url, null, e.Message); }
+    }
+
+    // Captured form fields are stored as JSON, so turn them back into name=value text.
+    private static string EditableBody(Body? body)
+    {
+        if (body is null || body.Encoding == "base64") return "";
+        if (body.Encoding != "form" || body.Truncated) return body.Content ?? "";
+        var fields = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, List<string>>>(body.Content ?? "{}") ?? [];
+        return string.Join("&", fields.SelectMany(f =>
+            f.Value.Select(v => $"{Uri.EscapeDataString(f.Key)}={Uri.EscapeDataString(v)}")));
+    }
+
+    private async Task Export()
+    {
+        try
+        {
+            var records = await JS.InvokeAsync<List<LogEntry>>("piggy.all");
+            var json = Exporter.Build(records, mask: maskSecrets);
+            await JS.InvokeVoidAsync("piggy.download", $"piggyback-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json", json);
+        }
+        catch (Exception e) { error = $"Export failed: {e.Message}"; }
+    }
+
+    private async Task Clear()
+    {
+        await JS.InvokeVoidAsync("piggy.clear");
+        current = null;
+        await Refresh();
+    }
+
+    private static string Lines(List<Header> headers) =>
+        string.Join("\n", headers.Select(h => $"{h.Name}: {h.Value}"));
+
+    public void Dispose() => timer.Dispose();
+}

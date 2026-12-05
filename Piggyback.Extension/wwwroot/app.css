@@ -1,0 +1,10 @@
+body { font-family: system-ui, sans-serif; margin: 16px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #ccc; padding: 3px 6px; text-align: left; vertical-align: top; }
+.tab { display: block; }
+.tab small { color: #666; }
+.url { word-break: break-all; }
+.incomplete { background: #fff1c2; color: #000; }
+.error { color: #b00020; }
+pre { background: #f4f4f4; color: #000; padding: 8px; max-height: 600px; overflow: auto; white-space: pre-wrap; }
+.wide { width: 100%; }
