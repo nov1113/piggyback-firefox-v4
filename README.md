@@ -1,4 +1,4 @@
-# Piggyback - step 1a: HTTP capture proxy and page fetch
+# Piggyback: HTTP capture proxy and page fetch
 
 ## 1. Common Issue: Windows says "An Application Control policy has blocked this file"
 The build ran, but Windows would not start the new unsigned program.
