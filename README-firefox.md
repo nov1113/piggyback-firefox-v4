@@ -1,7 +1,5 @@
 # Piggyback for Firefox (version 0.1)
 
-The proxy is NOT needed for this. Remove the manual proxy setting in Firefox first.
-
 ## Build (first time needs internet to download packages)
     cd Piggyback.Extension
     dotnet publish -c Release
